@@ -267,7 +267,7 @@ func (g *GraphClient) doBearerRequest(ctx context.Context, req *http.Request, ki
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("%s %s returned status %d", method, sanitizeURL(reqURL), resp.StatusCode)
+		return nil, fmt.Errorf("%s %s returned status %d: %s", method, sanitizeURL(reqURL), resp.StatusCode, string(body))
 	}
 
 	return body, nil
@@ -499,7 +499,11 @@ func (g *GraphClient) UploadSubmissionResource(ctx context.Context, classID, ass
 		return nil, fmt.Errorf("uploading file to sharepoint: %w", err)
 	}
 
-	return g.registerEducationFileResource(ctx, classID, assignmentID, submissionID, fileName, uploaded.WebURL)
+	// The education assignments API expects a Graph drive item URL for fileUrl,
+	// not a SharePoint web URL. Build it from the parent driveID + the uploaded
+	// item ID returned by the PUT content endpoint.
+	driveItemURL := graphBaseURL + "/drives/" + folderItem.ParentReference.DriveID + "/items/" + uploaded.ID
+	return g.registerEducationFileResource(ctx, classID, assignmentID, submissionID, fileName, driveItemURL)
 }
 
 // getSubmissionResourceFolderURL returns the SharePoint sharing URL where a
@@ -604,6 +608,46 @@ func (g *GraphClient) uploadToDriveFolder(ctx context.Context, driveID, folderID
 	return &item, nil
 }
 
+// RegisterLinkResource attaches an external URL to a submission as an
+// educationLinkResource. The OneNote assignments API uses its own odata
+// namespace (microsoft.education.assignments.api.educationLinkResource), which
+// is distinct from the Graph education namespace.
+func (g *GraphClient) RegisterLinkResource(ctx context.Context, classID, assignmentID, submissionID, displayName, link string) (*SubmissionResource, error) {
+	endpoint := assignmentsBaseURL + "/classes/" + classID + "/assignments/" + assignmentID + "/submissions/" + submissionID + "/resources"
+
+	resourceBody := map[string]any{
+		"resource": map[string]any{
+			"@odata.type": "#microsoft.education.assignments.api.educationLinkResource",
+			"displayName": displayName,
+			"link":        link,
+		},
+	}
+
+	bodyBytes, err := json.Marshal(resourceBody)
+	if err != nil {
+		return nil, fmt.Errorf("marshaling link resource: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, fmt.Errorf("creating link resource request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.ContentLength = int64(len(bodyBytes))
+
+	body, err := g.doBearerRequest(ctx, req, tokenAssignments)
+	if err != nil {
+		return nil, fmt.Errorf("adding link resource: %w", err)
+	}
+
+	var resource SubmissionResource
+	if err := json.Unmarshal(body, &resource); err != nil {
+		return nil, fmt.Errorf("parsing link resource response: %w", err)
+	}
+	return &resource, nil
+}
+
 // registerEducationFileResource attaches an already-uploaded sharepoint file
 // to a submission by POSTing its webUrl as an educationFileResource.
 func (g *GraphClient) registerEducationFileResource(ctx context.Context, classID, assignmentID, submissionID, fileName, fileURL string) (*SubmissionResource, error) {
@@ -627,6 +671,8 @@ func (g *GraphClient) registerEducationFileResource(ctx context.Context, classID
 		return nil, fmt.Errorf("creating resource request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.ContentLength = int64(len(bodyBytes))
 
 	body, err := g.doBearerRequest(ctx, req, tokenAssignments)
 	if err != nil {

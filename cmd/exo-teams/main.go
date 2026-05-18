@@ -1031,9 +1031,14 @@ func submitCmd() *cobra.Command {
 			classSearch := strings.ToLower(args[0])
 			assignmentSearch := strings.ToLower(args[1])
 			filePath, _ := cmd.Flags().GetString("file")
+			linkURL, _ := cmd.Flags().GetString("link")
+			linkName, _ := cmd.Flags().GetString("link-name")
 
-			if filePath == "" {
-				return fmt.Errorf("--file is required")
+			if filePath == "" && linkURL == "" {
+				return fmt.Errorf("either --file or --link is required")
+			}
+			if filePath != "" && linkURL != "" {
+				return fmt.Errorf("--file and --link are mutually exclusive")
 			}
 
 			tokens, err := auth.Load()
@@ -1100,6 +1105,30 @@ func submitCmd() *cobra.Command {
 
 			statusf("submission ID: %s (status: %s)", submission.ID, submission.Status)
 
+			// Link-resource path - matches Microsoft Teams Assignments web UI behaviour.
+			if linkURL != "" {
+				displayName := linkName
+				if displayName == "" {
+					displayName = linkURL
+				}
+				statusf("registering link resource: %s", displayName)
+				if _, err := graphClient.RegisterLinkResource(ctx, matchedClass.ID, matchedAssignment.ID, submission.ID, displayName, linkURL); err != nil {
+					return fmt.Errorf("registering link resource: %w", err)
+				}
+
+				statusf("submitting assignment...")
+				if err := graphClient.SubmitAssignment(ctx, matchedClass.ID, matchedAssignment.ID, submission.ID); err != nil {
+					return fmt.Errorf("submitting: %w", err)
+				}
+
+				statusf("assignment submitted successfully")
+				if jsonOutput {
+					return emitOK(submission.ID)
+				}
+				return nil
+			}
+
+			// File-upload path - uses SharePoint upload + educationFileResource.
 			// Setup resources folder
 			statusf("setting up resources folder...")
 			if err := graphClient.SetupSubmissionResourcesFolder(ctx, matchedClass.ID, matchedAssignment.ID, submission.ID); err != nil {
@@ -1138,7 +1167,9 @@ func submitCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().String("file", "", "path to file to submit")
+	cmd.Flags().String("file", "", "path to file to submit (uploads to SharePoint)")
+	cmd.Flags().String("link", "", "URL to submit as an external link resource (e.g. GitHub URL)")
+	cmd.Flags().String("link-name", "", "display name for the link resource (defaults to the URL)")
 	return cmd
 }
 
