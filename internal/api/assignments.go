@@ -15,13 +15,12 @@ import (
 	"github.com/alxxpersonal/exo-teams/internal/auth"
 )
 
-const (
-	// assignmentsBaseURL is the OneNote assignments API that works without admin consent.
-	// The Graph /education/ endpoints require EduAssignments.* scopes which need admin consent.
-	// The assignments.onenote.com API accepts tokens scoped to https://assignments.onenote.com/.default
-	// and grants Notes.ReadWrite + Notes.ReadWrite.All, which is enough for read access.
-	assignmentsBaseURL = "https://assignments.onenote.com/api/v1.0/edu"
-)
+// assignmentsBaseURL is the OneNote assignments API that works without admin consent.
+// The Graph /education/ endpoints require EduAssignments.* scopes which need admin consent.
+// The assignments.onenote.com API accepts tokens scoped to https://assignments.onenote.com/.default
+// and grants Notes.ReadWrite + Notes.ReadWrite.All, which covers reading and submitting.
+// It is a var (not const) so tests can redirect traffic to an httptest server.
+var assignmentsBaseURL = "https://assignments.onenote.com/api/v1.0/edu"
 
 // graphBaseURL is the Microsoft Graph v1.0 base URL. It is a var (not const) so
 // tests can redirect traffic to an httptest server by temporarily overriding it.
@@ -648,14 +647,16 @@ func (g *GraphClient) RegisterLinkResource(ctx context.Context, classID, assignm
 	return &resource, nil
 }
 
-// registerEducationFileResource attaches an already-uploaded sharepoint file
-// to a submission by POSTing its webUrl as an educationFileResource.
+// registerEducationFileResource attaches an already-uploaded SharePoint file
+// to a submission by POSTing its Graph drive item URL as an
+// educationFileResource. Like RegisterLinkResource, it needs the assignments
+// API odata namespace; the Graph one is rejected with a 400.
 func (g *GraphClient) registerEducationFileResource(ctx context.Context, classID, assignmentID, submissionID, fileName, fileURL string) (*SubmissionResource, error) {
 	endpoint := assignmentsBaseURL + "/classes/" + classID + "/assignments/" + assignmentID + "/submissions/" + submissionID + "/resources"
 
 	resourceBody := map[string]any{
 		"resource": map[string]any{
-			"@odata.type": "#microsoft.graph.educationFileResource",
+			"@odata.type": "#microsoft.education.assignments.api.educationFileResource",
 			"displayName": fileName,
 			"fileUrl":     fileURL,
 		},
@@ -708,6 +709,24 @@ func (g *GraphClient) SubmitAssignment(ctx context.Context, classID, assignmentI
 
 	if _, err := g.doBearerRequest(ctx, req, tokenAssignments); err != nil {
 		return fmt.Errorf("submitting assignment: %w", err)
+	}
+
+	return nil
+}
+
+// UnsubmitAssignment returns a submitted submission to the working state. The
+// assignments API rejects new resources while a submission is turned in.
+func (g *GraphClient) UnsubmitAssignment(ctx context.Context, classID, assignmentID, submissionID string) error {
+	endpoint := assignmentsBaseURL + "/classes/" + classID + "/assignments/" + assignmentID + "/submissions/" + submissionID + "/unsubmit"
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return fmt.Errorf("creating unsubmit request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	if _, err := g.doBearerRequest(ctx, req, tokenAssignments); err != nil {
+		return fmt.Errorf("unsubmitting assignment: %w", err)
 	}
 
 	return nil

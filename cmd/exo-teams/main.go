@@ -1024,8 +1024,9 @@ func submitCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "submit <class-search> <assignment-search>",
 		Short: "Submit a file to an assignment",
-		Long:  "Find a class and assignment by search term, then upload and submit a file.",
-		Args:  cobra.ExactArgs(2),
+		Long: "Find a class and assignment by search term, then upload and submit a file.\n" +
+			"If the assignment is already turned in, --file reopens it, adds the file and turns it in again.",
+		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			classSearch := strings.ToLower(args[0])
@@ -1129,35 +1130,8 @@ func submitCmd() *cobra.Command {
 			}
 
 			// File-upload path - uses SharePoint upload + educationFileResource.
-			// Setup resources folder
-			statusf("setting up resources folder...")
-			if err := graphClient.SetupSubmissionResourcesFolder(ctx, matchedClass.ID, matchedAssignment.ID, submission.ID); err != nil {
-				// Non-fatal - folder might already exist
-				statusf("warning: setup resources folder: %v", err)
-			}
-
-			// Read file
-			fileData, err := os.ReadFile(filePath)
-			if err != nil {
-				return fmt.Errorf("reading file %s: %w", filePath, err)
-			}
-
-			fileName := filePath
-			if idx := strings.LastIndex(filePath, "/"); idx >= 0 {
-				fileName = filePath[idx+1:]
-			}
-
-			// Upload resource
-			statusf("uploading %s (%d KB)...", fileName, len(fileData)/1024)
-			_, err = graphClient.UploadSubmissionResource(ctx, matchedClass.ID, matchedAssignment.ID, submission.ID, fileName, fileData)
-			if err != nil {
-				return fmt.Errorf("uploading resource: %w", err)
-			}
-
-			// Submit
-			statusf("submitting assignment...")
-			if err := graphClient.SubmitAssignment(ctx, matchedClass.ID, matchedAssignment.ID, submission.ID); err != nil {
-				return fmt.Errorf("submitting: %w", err)
+			if err := submitFile(ctx, graphClient, matchedClass.ID, matchedAssignment.ID, submission, filePath); err != nil {
+				return err
 			}
 
 			statusf("assignment submitted successfully")
@@ -1171,6 +1145,46 @@ func submitCmd() *cobra.Command {
 	cmd.Flags().String("link", "", "URL to submit as an external link resource (e.g. GitHub URL)")
 	cmd.Flags().String("link-name", "", "display name for the link resource (defaults to the URL)")
 	return cmd
+}
+
+// submitFile attaches a local file to a submission and turns it in. A submission
+// that is already turned in is reopened first, after the file has been read, so a
+// bad path never takes back existing work.
+func submitFile(ctx context.Context, graphClient *api.GraphClient, classID, assignmentID string, submission *api.AssignmentSubmission, filePath string) (err error) {
+	fileData, err := os.ReadFile(filePath)
+	if err != nil {
+		return fmt.Errorf("reading file %s: %w", filePath, err)
+	}
+	fileName := filepath.Base(filePath)
+
+	if submission.Status == "submitted" {
+		statusf("assignment is already turned in, reopening it to add the file...")
+		if err := graphClient.UnsubmitAssignment(ctx, classID, assignmentID, submission.ID); err != nil {
+			return fmt.Errorf("reopening submission: %w", err)
+		}
+		defer func() {
+			if err != nil {
+				err = fmt.Errorf("submission was reopened and may no longer be turned in: %w", err)
+			}
+		}()
+	}
+
+	statusf("setting up resources folder...")
+	if err := graphClient.SetupSubmissionResourcesFolder(ctx, classID, assignmentID, submission.ID); err != nil {
+		// Non-fatal - folder might already exist
+		statusf("warning: setup resources folder: %v", err)
+	}
+
+	statusf("uploading %s (%d KB)...", fileName, len(fileData)/1024)
+	if _, err := graphClient.UploadSubmissionResource(ctx, classID, assignmentID, submission.ID, fileName, fileData); err != nil {
+		return fmt.Errorf("uploading resource: %w", err)
+	}
+
+	statusf("submitting assignment...")
+	if err := graphClient.SubmitAssignment(ctx, classID, assignmentID, submission.ID); err != nil {
+		return fmt.Errorf("submitting: %w", err)
+	}
+	return nil
 }
 
 // --- Upload ---

@@ -45,6 +45,8 @@ go build -o exo-teams ./cmd/exo-teams/
 - File attachments in DMs use OneDrive upload + SharePoint share link, not AMS
 - Chat `hidden` field is unreliable - most DMs have `hidden=true` but are active
 - `annotationsSummary.emotions` can be either `[]any` or `map[string]any` depending on the message
+- Submission resources need `#microsoft.education.assignments.api.*` types, the Graph education types return 400
+- The assignments API rejects new resources on a submitted submission - unsubmit it first, then submit again
 - OneDrive files can return 423 (locked) after share link creation - retry with deduplicated filename
 
 ## Commit Style
